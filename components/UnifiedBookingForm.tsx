@@ -333,8 +333,8 @@ export function UnifiedBookingForm({
             {activeFields.map(field => renderField(field, field.id))}
             {showAadhaarUpload && currentPageIndex === 0 && (
               <AadhaarUploadField
-                value={(formData.__aadhaarCard as AadhaarCardAttachment | null) || null}
-                onChange={(val) => handleChange('__aadhaarCard', val)}
+                value={Array.isArray(formData.__aadhaarCards) ? (formData.__aadhaarCards as AadhaarCardAttachment[]) : []}
+                onChange={(val) => handleChange('__aadhaarCards', val)}
                 accentColor={accentColor}
                 compact
               />

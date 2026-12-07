@@ -13,7 +13,7 @@ import { getAuth } from 'firebase/auth';
 import { sendBookingConfirmationEmail } from '@/lib/booking-confirmation-email';
 import { calculateAdvanceAmount } from '@/lib/advance-amount';
 import { AadhaarUploadField } from '@/components/AadhaarUploadField';
-import { type AadhaarCardAttachment, formatFileSize } from '@/lib/aadhaar-upload';
+import { type AadhaarCardAttachment, formatFileSize, normalizeAadhaarList } from '@/lib/aadhaar-upload';
 
 // ─── Payment status helpers ────────────────────────────────────────────────
 const PAYMENT_STATUS_LABELS: Record<string, { label: string; color: string }> = {
@@ -94,7 +94,7 @@ export default function BookingsPage() {
     paymentMethod: 'cash',
   });
   const [editPricingTouched, setEditPricingTouched] = useState(false);
-  const [editAadhaarCard, setEditAadhaarCard] = useState<AadhaarCardAttachment | null>(null);
+  const [editAadhaarCards, setEditAadhaarCards] = useState<AadhaarCardAttachment[]>([]);
   const [sendEditBookingEmail, setSendEditBookingEmail] = useState(true);
   const [savingEdit, setSavingEdit] = useState(false);
   const [packages, setPackages] = useState<any[]>([]);
@@ -140,7 +140,7 @@ export default function BookingsPage() {
   const [paymentType, setPaymentType] = useState<'advance' | 'full'>('advance');
   const [agentAdvanceAmount, setAgentAdvanceAmount] = useState('');
   const [sendCreateBookingEmail, setSendCreateBookingEmail] = useState(true);
-  const [createAadhaarCard, setCreateAadhaarCard] = useState<AadhaarCardAttachment | null>(null);
+  const [createAadhaarCards, setCreateAadhaarCards] = useState<AadhaarCardAttachment[]>([]);
   const [rzpConfig, setRzpConfig] = useState<{ keyId: string; advanceType: 'percentage' | 'fixed'; advancePercentage: number; advanceFixedAmount: number } | null>(null);
   const [rzpLinkLoading, setRzpLinkLoading] = useState<string | null>(null); // bookingId being linked
   const [rzpLinkModal, setRzpLinkModal] = useState<{ url: string; amount: number; bookingId: string } | null>(null);
@@ -294,26 +294,6 @@ export default function BookingsPage() {
     return Number.isNaN(date.getTime()) ? '' : format(date, 'yyyy-MM-dd');
   };
 
-  const getExistingAadhaar = (booking: any): AadhaarCardAttachment | null => {
-    if (booking?.aadhaarCard?.url) {
-      return {
-        url: booking.aadhaarCard.url,
-        fileName: booking.aadhaarCard.fileName || 'Aadhaar Card',
-        mimeType: booking.aadhaarCard.mimeType || 'image/jpeg',
-        size: Number(booking.aadhaarCard.size) || 0,
-      };
-    }
-    if (booking?.aadhaarCardUrl) {
-      return {
-        url: booking.aadhaarCardUrl,
-        fileName: 'Aadhaar Card',
-        mimeType: booking.aadhaarCardUrl.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg',
-        size: 0,
-      };
-    }
-    return null;
-  };
-
   const handleOpenEdit = (booking: any) => {
     const initTicketQty: Record<string, number> = {};
     if (Array.isArray(booking.ticketBreakdown)) {
@@ -343,7 +323,7 @@ export default function BookingsPage() {
       paymentMethod: booking.paymentMethod || 'cash',
     });
     setEditPricingTouched(false);
-    setEditAadhaarCard(getExistingAadhaar(booking));
+    setEditAadhaarCards(normalizeAadhaarList(booking));
     setSendEditBookingEmail(Boolean(booking.customerEmail?.trim()));
     setIsModalOpen(true);
   };
@@ -450,8 +430,9 @@ export default function BookingsPage() {
         paymentStatus: nextPaymentStatus,
         paymentMethod: editFormData.paymentMethod,
         amountPaid: newAmountPaid,
-        aadhaarCard: editAadhaarCard || null,
-        aadhaarCardUrl: editAadhaarCard?.url || '',
+        aadhaarCards: editAadhaarCards,
+        aadhaarCard: editAadhaarCards[0] || null,
+        aadhaarCardUrl: editAadhaarCards[0]?.url || '',
         updatedAt: serverTimestamp(),
       };
 
@@ -599,7 +580,7 @@ export default function BookingsPage() {
     setPaymentType('advance');
     setAgentAdvanceAmount('');
     setSendCreateBookingEmail(true);
-    setCreateAadhaarCard(null);
+    setCreateAadhaarCards([]);
   };
 
   const handleGeneratePaymentLink = async (bookingId: string, pType: 'advance' | 'full', advAmt?: number) => {
@@ -736,7 +717,11 @@ export default function BookingsPage() {
         totalPrice,
         discountAmount: Number(createFormData.discountAmount) || 0,
         participants: savedParticipants,
-        ...(createAadhaarCard ? { aadhaarCard: createAadhaarCard, aadhaarCardUrl: createAadhaarCard.url } : {}),
+        ...(createAadhaarCards.length > 0 ? {
+          aadhaarCards: createAadhaarCards,
+          aadhaarCard: createAadhaarCards[0],
+          aadhaarCardUrl: createAadhaarCards[0]?.url || '',
+        } : {}),
         status: 'Confirmed',
         source: 'CRM',
         paymentMethod,
@@ -1736,8 +1721,8 @@ export default function BookingsPage() {
                     />
                   </div>
                   <AadhaarUploadField
-                    value={editAadhaarCard}
-                    onChange={setEditAadhaarCard}
+                    value={editAadhaarCards}
+                    onChange={setEditAadhaarCards}
                     compact
                   />
                 </div>
@@ -2023,40 +2008,48 @@ export default function BookingsPage() {
               </div>
 
               {(() => {
-                const aadhaar = getExistingAadhaar(viewingBooking);
-                if (!aadhaar) return null;
-                const isPdf = aadhaar.mimeType === 'application/pdf' || aadhaar.url.toLowerCase().endsWith('.pdf');
+                const aadhaarList = normalizeAadhaarList(viewingBooking);
+                if (aadhaarList.length === 0) return null;
                 return (
                   <div>
-                    <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">Aadhaar Card</p>
-                    <div className="flex items-center gap-3 bg-gray-50 rounded-xl border border-gray-200 p-3">
-                      {isPdf ? (
-                        <div className="w-11 h-11 rounded-lg bg-red-50 text-red-600 border border-red-100 flex items-center justify-center flex-shrink-0">
-                          <FileText className="w-5 h-5" />
-                        </div>
-                      ) : (
-                        <img
-                          src={aadhaar.url}
-                          alt={aadhaar.fileName}
-                          className="w-11 h-11 rounded-lg object-cover border border-gray-200 bg-white flex-shrink-0"
-                        />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-semibold text-gray-900 truncate">{aadhaar.fileName}</p>
-                        <p className="text-xs text-gray-500">
-                          {isPdf ? 'PDF Document' : 'Image'}
-                          {aadhaar.size > 0 ? ` · ${formatFileSize(aadhaar.size)}` : ''}
-                        </p>
-                      </div>
-                      <a
-                        href={aadhaar.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-gray-200 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 transition-colors flex-shrink-0"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        View
-                      </a>
+                    <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">
+                      Aadhaar Card ({aadhaarList.length})
+                    </p>
+                    <div className="space-y-2">
+                      {aadhaarList.map((aadhaar, idx) => {
+                        const isPdf = aadhaar.mimeType === 'application/pdf' || aadhaar.url.toLowerCase().endsWith('.pdf');
+                        return (
+                          <div key={`${aadhaar.url}-${idx}`} className="flex items-center gap-3 bg-gray-50 rounded-xl border border-gray-200 p-3">
+                            {isPdf ? (
+                              <div className="w-11 h-11 rounded-lg bg-red-50 text-red-600 border border-red-100 flex items-center justify-center flex-shrink-0">
+                                <FileText className="w-5 h-5" />
+                              </div>
+                            ) : (
+                              <img
+                                src={aadhaar.url}
+                                alt={aadhaar.fileName}
+                                className="w-11 h-11 rounded-lg object-cover border border-gray-200 bg-white flex-shrink-0"
+                              />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-semibold text-gray-900 truncate">{aadhaar.fileName}</p>
+                              <p className="text-xs text-gray-500">
+                                {isPdf ? 'PDF Document' : 'Image'}
+                                {aadhaar.size > 0 ? ` · ${formatFileSize(aadhaar.size)}` : ''}
+                              </p>
+                            </div>
+                            <a
+                              href={aadhaar.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-gray-200 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 transition-colors flex-shrink-0"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              View
+                            </a>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 );
@@ -2241,8 +2234,8 @@ export default function BookingsPage() {
                     </div>
                   </div>
                   <AadhaarUploadField
-                    value={createAadhaarCard}
-                    onChange={setCreateAadhaarCard}
+                    value={createAadhaarCards}
+                    onChange={setCreateAadhaarCards}
                     compact
                   />
                 </div>
