@@ -2,6 +2,8 @@
 
 import { useMemo, useState } from 'react';
 import { AlertCircle, ChevronRight } from 'lucide-react';
+import { AadhaarUploadField } from '@/components/AadhaarUploadField';
+import type { AadhaarCardAttachment } from '@/lib/aadhaar-upload';
 
 export type FieldType = 'text' | 'tel' | 'email' | 'date' | 'select' | 'number' | 'textarea';
 export type BookingPageType = 'standard' | 'participants';
@@ -72,6 +74,7 @@ interface UnifiedBookingFormProps {
   nextLabel?: string;
   isSubmitting?: boolean;
   participantCount?: number;
+  showAadhaarUpload?: boolean;
 }
 
 export function UnifiedBookingForm({
@@ -85,6 +88,7 @@ export function UnifiedBookingForm({
   nextLabel = 'Next',
   isSubmitting = false,
   participantCount = 0,
+  showAadhaarUpload = true,
 }: UnifiedBookingFormProps) {
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
   const [formData, setFormData] = useState<Record<string, any>>(initialData);
@@ -325,7 +329,17 @@ export function UnifiedBookingForm({
             ))}
           </div>
         ) : (
-          activeFields.map(field => renderField(field, field.id))
+          <>
+            {activeFields.map(field => renderField(field, field.id))}
+            {showAadhaarUpload && currentPageIndex === 0 && (
+              <AadhaarUploadField
+                value={(formData.__aadhaarCard as AadhaarCardAttachment | null) || null}
+                onChange={(val) => handleChange('__aadhaarCard', val)}
+                accentColor={accentColor}
+                compact
+              />
+            )}
+          </>
         )}
       </div>
 

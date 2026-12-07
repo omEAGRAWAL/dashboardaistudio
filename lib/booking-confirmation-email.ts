@@ -1,7 +1,7 @@
 export async function sendBookingConfirmationEmail(
   orgId: string,
   bookingId: string,
-  options?: { force?: boolean },
+  options?: { force?: boolean; isUpdate?: boolean },
 ) {
   if (!orgId || !bookingId) {
     return { success: false, error: 'Missing orgId or bookingId' };
@@ -11,7 +11,12 @@ export async function sendBookingConfirmationEmail(
     const res = await fetch('/api/send-booking-confirmation', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ orgId, bookingId, force: options?.force ?? false }),
+      body: JSON.stringify({
+        orgId,
+        bookingId,
+        force: options?.force ?? false,
+        isUpdate: options?.isUpdate ?? false,
+      }),
     });
     const data = await res.json().catch(() => ({}));
 

@@ -234,11 +234,14 @@ export default function CampaignPage() {
       const standardData: Record<string, any> = {};
       const customFields: Record<string, any> = {};
       const participants = Array.isArray(collectedFormData.__participants) ? collectedFormData.__participants : [];
+      const aadhaarCard = collectedFormData.__aadhaarCard && typeof collectedFormData.__aadhaarCard === 'object'
+        ? collectedFormData.__aadhaarCard
+        : null;
 
       // Build a lookup of field definitions from all pages
       const allFields = bookingPages.flatMap(p => p.fields);
       for (const [fieldId, value] of Object.entries(collectedFormData)) {
-        if (fieldId === '__participants' || fieldId.startsWith('__participant_')) continue;
+        if (fieldId === '__participants' || fieldId === '__aadhaarCard' || fieldId.startsWith('__participant_')) continue;
         const fieldDef = allFields.find(f => f.id === fieldId);
         const fieldKey = fieldDef?.key;
         if (fieldKey && STANDARD_KEYS[fieldKey]) {
@@ -275,6 +278,7 @@ export default function CampaignPage() {
         couponCode: couponCode || '',
         customFields,
         participants,
+        ...(aadhaarCard ? { aadhaarCard, aadhaarCardUrl: aadhaarCard.url || '' } : {}),
         status: 'Pending',
         source: 'Campaign',
         paymentStatus: 'payment_pending',

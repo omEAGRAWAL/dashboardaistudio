@@ -263,10 +263,13 @@ export default function PackageDetailsPage() {
       const standardData: Record<string, any> = {};
       const customFields: Record<string, any> = {};
       const participants = Array.isArray(formData.__participants) ? formData.__participants : [];
+      const aadhaarCard = formData.__aadhaarCard && typeof formData.__aadhaarCard === 'object'
+        ? formData.__aadhaarCard
+        : null;
 
       const allFields = bookingPages.flatMap(p => p.fields);
       for (const [fieldId, value] of Object.entries(formData)) {
-        if (fieldId === '__participants' || fieldId.startsWith('__participant_')) continue;
+        if (fieldId === '__participants' || fieldId === '__aadhaarCard' || fieldId.startsWith('__participant_')) continue;
         const fieldDef = allFields.find(f => f.id === fieldId);
         const fieldKey = fieldDef?.key;
         if (fieldKey && STANDARD_KEYS[fieldKey]) {
@@ -300,6 +303,7 @@ export default function PackageDetailsPage() {
         paymentStatus: 'payment_pending',
         participants,
         customFields,
+        ...(aadhaarCard ? { aadhaarCard, aadhaarCardUrl: aadhaarCard.url || '' } : {}),
         createdAt: serverTimestamp(),
       });
       void sendBookingConfirmationEmail(orgId, docRef.id);

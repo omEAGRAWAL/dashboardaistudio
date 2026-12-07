@@ -6,12 +6,14 @@ import { Header } from '@/components/Header';
 import { useEffect, useState, useCallback } from 'react';
 import { collection, query, where, onSnapshot, doc, updateDoc, deleteDoc, addDoc, serverTimestamp, getDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
-import { CalendarCheck, Search, Filter, Trash2, Edit2, Plus, Minus, Eye, FileText, Mail, Download, Loader2, X, History, Link, Copy, CheckCircle2, CreditCard, Banknote, Smartphone, Phone, MessageCircle, Users, ChevronDown, Clock3, ShieldCheck } from 'lucide-react';
+import { CalendarCheck, Search, Filter, Trash2, Edit2, Plus, Minus, Eye, FileText, Mail, Download, Loader2, X, History, Link, Copy, CheckCircle2, CreditCard, Banknote, Smartphone, Phone, MessageCircle, Users, ChevronDown, Clock3, ShieldCheck, ExternalLink } from 'lucide-react';
 import { format } from 'date-fns';
 import { generateInvoiceHTML, type BusinessProfile, type InvoiceBooking } from '@/lib/invoice-template';
 import { getAuth } from 'firebase/auth';
 import { sendBookingConfirmationEmail } from '@/lib/booking-confirmation-email';
 import { calculateAdvanceAmount } from '@/lib/advance-amount';
+import { AadhaarUploadField } from '@/components/AadhaarUploadField';
+import { type AadhaarCardAttachment, formatFileSize } from '@/lib/aadhaar-upload';
 
 // ─── Payment status helpers ────────────────────────────────────────────────
 const PAYMENT_STATUS_LABELS: Record<string, { label: string; color: string }> = {
@@ -71,10 +73,30 @@ export default function BookingsPage() {
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [viewingBooking, setViewingBooking] = useState<any>(null);
   const [editingBooking, setEditingBooking] = useState<any>(null);
-  const [editStatus, setEditStatus] = useState('');
-  const [editPaymentStatus, setEditPaymentStatus] = useState('');
-  const [editAmountPaid, setEditAmountPaid] = useState('');
-  const [editPaymentMethod, setEditPaymentMethod] = useState('');
+  const [editFormData, setEditFormData] = useState({
+    packageId: '',
+    packageTitle: '',
+    customerName: '',
+    customerEmail: '',
+    customerPhone: '',
+    customerAddress: '',
+    customerCity: '',
+    customerState: '',
+    travelDate: '',
+    notes: '',
+    ticketQty: {} as Record<string, number>,
+    manualPersons: '1',
+    manualTotalPrice: '0',
+    discountAmount: '',
+    status: 'Pending',
+    paymentStatus: 'payment_pending',
+    amountPaid: '',
+    paymentMethod: 'cash',
+  });
+  const [editPricingTouched, setEditPricingTouched] = useState(false);
+  const [editAadhaarCard, setEditAadhaarCard] = useState<AadhaarCardAttachment | null>(null);
+  const [sendEditBookingEmail, setSendEditBookingEmail] = useState(true);
+  const [savingEdit, setSavingEdit] = useState(false);
   const [packages, setPackages] = useState<any[]>([]);
   const [teamMembers, setTeamMembers] = useState<any[]>([]);
   
@@ -118,6 +140,7 @@ export default function BookingsPage() {
   const [paymentType, setPaymentType] = useState<'advance' | 'full'>('advance');
   const [agentAdvanceAmount, setAgentAdvanceAmount] = useState('');
   const [sendCreateBookingEmail, setSendCreateBookingEmail] = useState(true);
+  const [createAadhaarCard, setCreateAadhaarCard] = useState<AadhaarCardAttachment | null>(null);
   const [rzpConfig, setRzpConfig] = useState<{ keyId: string; advanceType: 'percentage' | 'fixed'; advancePercentage: number; advanceFixedAmount: number } | null>(null);
   const [rzpLinkLoading, setRzpLinkLoading] = useState<string | null>(null); // bookingId being linked
   const [rzpLinkModal, setRzpLinkModal] = useState<{ url: string; amount: number; bookingId: string } | null>(null);
@@ -260,12 +283,68 @@ export default function BookingsPage() {
 
   const activeFilterCount = [statusFilter !== 'All', packageFilter !== 'All', agentFilter !== 'All', paymentStatusFilter !== 'All', !!travelDateFrom || !!travelDateTo, !!bookingDateFrom || !!bookingDateTo].filter(Boolean).length;
 
+  const toDateInputValue = (value: any): string => {
+    if (!value) return '';
+    if (typeof value === 'string') {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+      const parsed = new Date(value);
+      return Number.isNaN(parsed.getTime()) ? '' : format(parsed, 'yyyy-MM-dd');
+    }
+    const date = typeof value?.toDate === 'function' ? value.toDate() : new Date(value);
+    return Number.isNaN(date.getTime()) ? '' : format(date, 'yyyy-MM-dd');
+  };
+
+  const getExistingAadhaar = (booking: any): AadhaarCardAttachment | null => {
+    if (booking?.aadhaarCard?.url) {
+      return {
+        url: booking.aadhaarCard.url,
+        fileName: booking.aadhaarCard.fileName || 'Aadhaar Card',
+        mimeType: booking.aadhaarCard.mimeType || 'image/jpeg',
+        size: Number(booking.aadhaarCard.size) || 0,
+      };
+    }
+    if (booking?.aadhaarCardUrl) {
+      return {
+        url: booking.aadhaarCardUrl,
+        fileName: 'Aadhaar Card',
+        mimeType: booking.aadhaarCardUrl.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg',
+        size: 0,
+      };
+    }
+    return null;
+  };
+
   const handleOpenEdit = (booking: any) => {
+    const initTicketQty: Record<string, number> = {};
+    if (Array.isArray(booking.ticketBreakdown)) {
+      for (const item of booking.ticketBreakdown) {
+        if (item?.type) initTicketQty[item.type] = Number(item.quantity) || 0;
+      }
+    }
     setEditingBooking(booking);
-    setEditStatus(booking.status || 'Pending');
-    setEditPaymentStatus(booking.paymentStatus || 'payment_pending');
-    setEditAmountPaid(booking.amountPaid ? String(booking.amountPaid) : '');
-    setEditPaymentMethod(booking.paymentMethod || 'cash');
+    setEditFormData({
+      packageId: booking.packageId || '',
+      packageTitle: booking.packageTitle || '',
+      customerName: booking.customerName || '',
+      customerEmail: booking.customerEmail || '',
+      customerPhone: booking.customerPhone || '',
+      customerAddress: booking.customerAddress || '',
+      customerCity: booking.customerCity || booking.city || '',
+      customerState: booking.customerState || booking.state || '',
+      travelDate: toDateInputValue(booking.travelDate),
+      notes: booking.notes || '',
+      ticketQty: initTicketQty,
+      manualPersons: String(getBookingPax(booking) || 1),
+      manualTotalPrice: String(Number(booking.totalPrice) || 0),
+      discountAmount: booking.discountAmount ? String(booking.discountAmount) : '',
+      status: booking.status || 'Pending',
+      paymentStatus: booking.paymentStatus || 'payment_pending',
+      amountPaid: booking.amountPaid ? String(booking.amountPaid) : '',
+      paymentMethod: booking.paymentMethod || 'cash',
+    });
+    setEditPricingTouched(false);
+    setEditAadhaarCard(getExistingAadhaar(booking));
+    setSendEditBookingEmail(Boolean(booking.customerEmail?.trim()));
     setIsModalOpen(true);
   };
 
@@ -274,31 +353,136 @@ export default function BookingsPage() {
     setIsViewModalOpen(true);
   };
 
-  const handleSaveStatus = async () => {
-    if (!editingBooking) return;
+  const computeEditPricing = () => {
+    const selectedPkg = packages.find(p => p.id === editFormData.packageId);
+    const hasPkgPricing = Boolean(
+      selectedPkg && ((selectedPkg.priceDouble || 0) > 0 || (selectedPkg.priceTriple || 0) > 0 || (selectedPkg.priceQuad || 0) > 0)
+    );
+    const ticketPersons = getTotalPersons(editFormData.ticketQty);
+
+    if (editPricingTouched && hasPkgPricing && selectedPkg) {
+      const ticketBreakdown = [
+        { type: 'double', label: 'Dual Occupancy', quantity: editFormData.ticketQty['double'] || 0, pricePerPerson: selectedPkg.priceDouble || 0 },
+        { type: 'triple', label: 'Triple Occupancy', quantity: editFormData.ticketQty['triple'] || 0, pricePerPerson: selectedPkg.priceTriple || 0 },
+        { type: 'quad', label: 'Quad Occupancy', quantity: editFormData.ticketQty['quad'] || 0, pricePerPerson: selectedPkg.priceQuad || 0 },
+      ].filter(t => t.pricePerPerson > 0);
+      return {
+        packageTitle: selectedPkg.title || editFormData.packageTitle,
+        totalPrice: calcTotalPrice(editFormData.ticketQty, selectedPkg),
+        numberOfPersons: ticketPersons,
+        sharingType: getDominantSharing(editFormData.ticketQty),
+        ticketBreakdown,
+        hasPkgPricing,
+      };
+    }
+
+    return {
+      packageTitle: selectedPkg?.title || editFormData.packageTitle || editingBooking?.packageTitle || '',
+      totalPrice: Math.max(0, Number(editFormData.manualTotalPrice) || 0),
+      numberOfPersons: Math.max(1, Number(editFormData.manualPersons) || 1),
+      sharingType: editingBooking?.sharingType || 'double',
+      ticketBreakdown: Array.isArray(editingBooking?.ticketBreakdown) ? editingBooking.ticketBreakdown : [],
+      hasPkgPricing,
+    };
+  };
+
+  const handleSaveBooking = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingBooking || !orgId) return;
+
+    const trimmedName = editFormData.customerName.trim();
+    const trimmedPhone = editFormData.customerPhone.trim();
+    const trimmedEmail = editFormData.customerEmail.trim();
+
+    if (!trimmedName || !trimmedPhone) {
+      alert('Customer name and phone are required.');
+      return;
+    }
+
+    if (sendEditBookingEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      alert('Please enter a valid customer email to send updated booking details.');
+      return;
+    }
+
+    const pricing = computeEditPricing();
+    if (pricing.hasPkgPricing && editPricingTouched && pricing.numberOfPersons < 1) {
+      alert('Add at least 1 ticket.');
+      return;
+    }
+
+    setSavingEdit(true);
     try {
-      const updates: Record<string, any> = { status: editStatus };
+      const discountAmount = Math.max(0, Number(editFormData.discountAmount) || 0);
+      const netTotal = Math.max(0, pricing.totalPrice - discountAmount);
+      const newAmountPaid = Math.max(0, Number(editFormData.amountPaid) || 0);
 
-      // Always persist payment status changes
-      updates.paymentStatus = editPaymentStatus;
-      updates.paymentMethod = editPaymentMethod;
-
-      const newAmountPaid = Number(editAmountPaid) || 0;
-      updates.amountPaid = newAmountPaid;
-
-      // Auto-derive paymentStatus when agent manually enters full amount
-      const netTotal = getNetTotal(editingBooking);
-      if (newAmountPaid > 0 && newAmountPaid >= netTotal &&
-          !['payment_done', 'advance_payment_done'].includes(editPaymentStatus)) {
-        updates.paymentStatus = 'payment_done';
-        setEditPaymentStatus('payment_done');
+      let nextPaymentStatus = editFormData.paymentStatus;
+      if (
+        newAmountPaid > 0 &&
+        newAmountPaid >= netTotal &&
+        !['payment_done', 'advance_payment_done'].includes(editFormData.paymentStatus)
+      ) {
+        nextPaymentStatus = 'payment_done';
       }
 
+      const trimmedCity = editFormData.customerCity.trim();
+      const trimmedState = editFormData.customerState.trim();
+
+      const updates: Record<string, any> = {
+        packageId: editFormData.packageId,
+        packageTitle: pricing.packageTitle,
+        customerName: trimmedName,
+        customerEmail: trimmedEmail,
+        customerPhone: trimmedPhone,
+        customerAddress: editFormData.customerAddress.trim(),
+        customerCity: trimmedCity,
+        city: trimmedCity,
+        customerState: trimmedState,
+        state: trimmedState,
+        travelDate: editFormData.travelDate,
+        notes: editFormData.notes.trim(),
+        numberOfPersons: pricing.numberOfPersons,
+        totalPrice: pricing.totalPrice,
+        discountAmount,
+        sharingType: pricing.sharingType,
+        ticketBreakdown: pricing.ticketBreakdown,
+        status: editFormData.status,
+        paymentStatus: nextPaymentStatus,
+        paymentMethod: editFormData.paymentMethod,
+        amountPaid: newAmountPaid,
+        aadhaarCard: editAadhaarCard || null,
+        aadhaarCardUrl: editAadhaarCard?.url || '',
+        updatedAt: serverTimestamp(),
+      };
+
       await updateDoc(doc(db, 'bookings', editingBooking.id), updates);
+
+      if (viewingBooking?.id === editingBooking.id) {
+        setViewingBooking((prev: any) => (prev ? { ...prev, ...updates } : prev));
+      }
+
+      let emailWarning = '';
+      if (sendEditBookingEmail && trimmedEmail) {
+        const emailResult = await sendBookingConfirmationEmail(orgId, editingBooking.id, {
+          force: true,
+          isUpdate: true,
+        });
+        if (!emailResult.success) {
+          emailWarning = emailResult.error || 'Failed to send email';
+        }
+      }
+
       setIsModalOpen(false);
+      if (emailWarning) {
+        alert(`Booking updated, but failed to send email: ${emailWarning}`);
+      } else if (sendEditBookingEmail && trimmedEmail) {
+        alert(`Booking updated and details emailed to ${trimmedEmail}.`);
+      }
     } catch (error) {
       console.error("Error updating booking:", error);
       alert("Failed to update booking");
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -415,6 +599,7 @@ export default function BookingsPage() {
     setPaymentType('advance');
     setAgentAdvanceAmount('');
     setSendCreateBookingEmail(true);
+    setCreateAadhaarCard(null);
   };
 
   const handleGeneratePaymentLink = async (bookingId: string, pType: 'advance' | 'full', advAmt?: number) => {
@@ -551,6 +736,7 @@ export default function BookingsPage() {
         totalPrice,
         discountAmount: Number(createFormData.discountAmount) || 0,
         participants: savedParticipants,
+        ...(createAadhaarCard ? { aadhaarCard: createAadhaarCard, aadhaarCardUrl: createAadhaarCard.url } : {}),
         status: 'Confirmed',
         source: 'CRM',
         paymentMethod,
@@ -1258,7 +1444,7 @@ export default function BookingsPage() {
                                   </button>
                                 )
                               )}
-                              <button onClick={() => handleOpenEdit(booking)} className="p-1.5 text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors" title="Edit Status"><Edit2 className="w-4 h-4" /></button>
+                              <button onClick={() => handleOpenEdit(booking)} className="p-1.5 text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors" title="Edit Booking"><Edit2 className="w-4 h-4" /></button>
                               {canManageAllBookings && booking.deleteRequest?.status === 'pending' && (
                                 <button onClick={() => handleRejectDeleteRequest(booking)} className="p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded transition-colors" title="Keep Booking"><X className="w-4 h-4" /></button>
                               )}
@@ -1285,33 +1471,275 @@ export default function BookingsPage() {
 
       {/* ── Edit Booking Modal ── */}
       {isModalOpen && editingBooking && (() => {
-        const netTotal = getNetTotal(editingBooking);
-        const currentPaid = Number(editAmountPaid) || 0;
+        const pricing = computeEditPricing();
+        const selectedPkg = packages.find(p => p.id === editFormData.packageId);
+        const availableTicketTypes = selectedPkg
+          ? [
+              { type: 'double', label: 'Dual Occupancy', price: selectedPkg.priceDouble || 0 },
+              { type: 'triple', label: 'Triple Occupancy', price: selectedPkg.priceTriple || 0 },
+              { type: 'quad', label: 'Quad Occupancy', price: selectedPkg.priceQuad || 0 },
+            ].filter(t => t.price > 0)
+          : [];
+        const discountAmt = Math.max(0, Number(editFormData.discountAmount) || 0);
+        const netTotal = Math.max(0, pricing.totalPrice - discountAmt);
+        const currentPaid = Math.max(0, Number(editFormData.amountPaid) || 0);
         const remaining = Math.max(0, netTotal - currentPaid);
+        const hasValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(editFormData.customerEmail.trim());
+
         return (
           <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[92vh] overflow-y-auto">
+            <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[92vh] overflow-y-auto">
               <div className="p-6 border-b border-gray-100 flex justify-between items-center sticky top-0 bg-white z-10">
                 <div>
-                  <h2 className="text-xl font-bold text-gray-900">Update Booking</h2>
-                  <p className="text-xs text-gray-500 mt-0.5">{editingBooking.customerName} · {editingBooking.packageTitle}</p>
+                  <h2 className="text-xl font-bold text-gray-900">Edit Booking</h2>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    {editFormData.customerName || editingBooking.customerName} · {pricing.packageTitle || editingBooking.packageTitle}
+                  </p>
                 </div>
-                <button onClick={() => setIsModalOpen(false)} className="text-gray-400 hover:text-gray-600">✕</button>
+                <button type="button" onClick={() => setIsModalOpen(false)} className="text-gray-400 hover:text-gray-600">✕</button>
               </div>
 
-              <div className="p-6 space-y-5">
-                {/* Booking Status */}
-                <div className="space-y-2">
-                  <label className="text-sm font-semibold text-gray-700">Booking Status</label>
-                  <select
-                    value={editStatus}
-                    onChange={e => setEditStatus(e.target.value)}
-                    className="w-full px-4 py-2.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm"
-                  >
-                    <option value="Pending">Pending</option>
-                    <option value="Confirmed">Confirmed</option>
-                    <option value="Cancelled">Cancelled</option>
-                  </select>
+              <form onSubmit={handleSaveBooking} className="p-6 space-y-5">
+                {/* Status & Travel Date */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="text-sm font-semibold text-gray-700">Booking Status</label>
+                    <select
+                      value={editFormData.status}
+                      onChange={e => setEditFormData(prev => ({ ...prev, status: e.target.value }))}
+                      className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm bg-white"
+                    >
+                      <option value="Pending">Pending</option>
+                      <option value="Confirmed">Confirmed</option>
+                      <option value="Cancelled">Cancelled</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-sm font-semibold text-gray-700">Travel / Booking Date</label>
+                    <input
+                      type="date"
+                      value={editFormData.travelDate}
+                      onChange={e => setEditFormData(prev => ({ ...prev, travelDate: e.target.value }))}
+                      className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm"
+                    />
+                  </div>
+                </div>
+
+                {/* Package & Tickets */}
+                <div className="border border-gray-200 rounded-xl overflow-hidden">
+                  <div className="px-4 py-3 bg-gray-50 border-b border-gray-100">
+                    <p className="text-sm font-semibold text-gray-800">Package &amp; Tickets</p>
+                  </div>
+                  <div className="p-4 space-y-4">
+                    <div className="space-y-1.5">
+                      <label className="text-sm font-medium text-gray-700">Package</label>
+                      <select
+                        value={editFormData.packageId}
+                        onChange={e => {
+                          const pkg = packages.find(p => p.id === e.target.value);
+                          setEditPricingTouched(true);
+                          setEditFormData(prev => ({
+                            ...prev,
+                            packageId: e.target.value,
+                            packageTitle: pkg?.title || prev.packageTitle,
+                          }));
+                        }}
+                        className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm bg-white"
+                      >
+                        <option value="">-- Select a Package --</option>
+                        {packages.map(pkg => (
+                          <option key={pkg.id} value={pkg.id}>{pkg.title}{pkg.destination ? ` (${pkg.destination})` : ''}</option>
+                        ))}
+                        {editFormData.packageId && !packages.some(p => p.id === editFormData.packageId) && (
+                          <option value={editFormData.packageId}>{editFormData.packageTitle || 'Current Package'}</option>
+                        )}
+                      </select>
+                    </div>
+
+                    {availableTicketTypes.length > 0 ? (
+                      <div className="space-y-2">
+                        {availableTicketTypes.map(t => (
+                          <div key={t.type} className="flex items-center gap-3 px-4 py-2.5 bg-gray-50 rounded-xl border border-gray-200">
+                            <div className="flex-1 min-w-0">
+                              <p className="font-semibold text-sm text-gray-900">{t.label}</p>
+                              <p className="text-xs text-gray-500">₹{t.price?.toLocaleString('en-IN')} per person</p>
+                            </div>
+                            <div className="flex items-center gap-1 bg-white rounded-xl border border-gray-200 shadow-sm p-0.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditPricingTouched(true);
+                                  setEditFormData(prev => ({
+                                    ...prev,
+                                    ticketQty: { ...prev.ticketQty, [t.type]: Math.max(0, (prev.ticketQty[t.type] || 0) - 1) },
+                                  }));
+                                }}
+                                className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-gray-100 font-bold text-gray-600 transition-colors"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="w-7 text-center font-bold text-sm text-gray-900">
+                                {editFormData.ticketQty[t.type] || 0}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditPricingTouched(true);
+                                  setEditFormData(prev => ({
+                                    ...prev,
+                                    ticketQty: { ...prev.ticketQty, [t.type]: (prev.ticketQty[t.type] || 0) + 1 },
+                                  }));
+                                }}
+                                className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-gray-100 font-bold text-gray-600 transition-colors"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1.5">
+                          <label className="text-sm font-medium text-gray-700">Number of Persons</label>
+                          <input
+                            type="number"
+                            min="1"
+                            value={editFormData.manualPersons}
+                            onChange={e => setEditFormData(prev => ({ ...prev, manualPersons: e.target.value }))}
+                            className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="text-sm font-medium text-gray-700">Base Total Price (₹)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            value={editFormData.manualTotalPrice}
+                            onChange={e => setEditFormData(prev => ({ ...prev, manualTotalPrice: e.target.value }))}
+                            className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      <div className="space-y-1.5">
+                        <label className="text-sm font-medium text-gray-700">Discount (₹)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          max={pricing.totalPrice}
+                          value={editFormData.discountAmount}
+                          onChange={e => setEditFormData(prev => ({ ...prev, discountAmount: e.target.value }))}
+                          placeholder="0"
+                          className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                        />
+                      </div>
+                      <div className="bg-gray-50 rounded-xl px-4 py-2.5 border border-gray-100 flex flex-col justify-center">
+                        <span className="text-[11px] font-semibold text-gray-400 uppercase">Updated Pax &amp; Subtotal</span>
+                        <span className="text-sm font-bold text-gray-900">
+                          {pricing.numberOfPersons} {pricing.numberOfPersons === 1 ? 'person' : 'persons'} · ₹{pricing.totalPrice.toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Customer Details */}
+                <div className="border border-gray-200 rounded-xl overflow-hidden">
+                  <div className="px-4 py-3 bg-gray-50 border-b border-gray-100">
+                    <p className="text-sm font-semibold text-gray-800">Customer Details</p>
+                  </div>
+                  <div className="p-4 space-y-3.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div className="space-y-1.5">
+                        <label className="text-sm font-medium text-gray-700">Full Name *</label>
+                        <input
+                          required
+                          type="text"
+                          value={editFormData.customerName}
+                          onChange={e => setEditFormData(prev => ({ ...prev, customerName: e.target.value }))}
+                          className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-sm font-medium text-gray-700">Phone *</label>
+                        <input
+                          required
+                          type="tel"
+                          value={editFormData.customerPhone}
+                          onChange={e => setEditFormData(prev => ({ ...prev, customerPhone: e.target.value }))}
+                          className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-sm font-medium text-gray-700">Email</label>
+                      <input
+                        type="email"
+                        value={editFormData.customerEmail}
+                        onChange={e => {
+                          const nextEmail = e.target.value;
+                          setEditFormData(prev => ({ ...prev, customerEmail: nextEmail }));
+                          if (!nextEmail.trim()) setSendEditBookingEmail(false);
+                        }}
+                        placeholder="customer@email.com"
+                        className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-sm font-medium text-gray-700">Address</label>
+                      <input
+                        type="text"
+                        value={editFormData.customerAddress}
+                        onChange={e => setEditFormData(prev => ({ ...prev, customerAddress: e.target.value }))}
+                        placeholder="Street address"
+                        className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div className="space-y-1.5">
+                        <label className="text-sm font-medium text-gray-700">City</label>
+                        <input
+                          type="text"
+                          value={editFormData.customerCity}
+                          onChange={e => setEditFormData(prev => ({ ...prev, customerCity: e.target.value }))}
+                          placeholder="City"
+                          className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-sm font-medium text-gray-700">State</label>
+                        <input
+                          type="text"
+                          value={editFormData.customerState}
+                          onChange={e => setEditFormData(prev => ({ ...prev, customerState: e.target.value }))}
+                          placeholder="State"
+                          className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Notes & Aadhaar Card */}
+                <div className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="text-sm font-semibold text-gray-700">Notes (optional)</label>
+                    <textarea
+                      value={editFormData.notes}
+                      onChange={e => setEditFormData(prev => ({ ...prev, notes: e.target.value }))}
+                      rows={2}
+                      placeholder="Any special requirements or internal notes..."
+                      className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 resize-none"
+                    />
+                  </div>
+                  <AadhaarUploadField
+                    value={editAadhaarCard}
+                    onChange={setEditAadhaarCard}
+                    compact
+                  />
                 </div>
 
                 {/* Payment Section */}
@@ -1320,7 +1748,6 @@ export default function BookingsPage() {
                     <p className="text-sm font-semibold text-gray-800">Payment Details</p>
                   </div>
                   <div className="p-4 space-y-4">
-                    {/* Summary row */}
                     <div className="grid grid-cols-3 gap-2 text-center">
                       <div className="bg-gray-50 rounded-xl p-3 border border-gray-100">
                         <p className="text-[10px] text-gray-400 uppercase font-semibold mb-1">Net Total</p>
@@ -1336,82 +1763,109 @@ export default function BookingsPage() {
                       </div>
                     </div>
 
-                    {/* Amount Paid input */}
                     <div className="space-y-1.5">
                       <label className="text-sm font-medium text-gray-700">Amount Collected (₹)</label>
                       <input
                         type="number"
                         min="0"
                         max={netTotal}
-                        value={editAmountPaid}
-                        onChange={e => setEditAmountPaid(e.target.value)}
+                        value={editFormData.amountPaid}
+                        onChange={e => setEditFormData(prev => ({ ...prev, amountPaid: e.target.value }))}
                         placeholder={`0 – ${netTotal.toLocaleString('en-IN')}`}
                         className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm"
                       />
                       <p className="text-xs text-gray-400">Total amount received from customer so far (advance + balance).</p>
                     </div>
 
-                    {/* Quick fill buttons */}
                     <div className="flex gap-2 flex-wrap">
                       <button type="button"
-                        onClick={() => setEditAmountPaid(String(Math.round(netTotal * 0.3)))}
+                        onClick={() => setEditFormData(prev => ({ ...prev, amountPaid: String(Math.round(netTotal * 0.3)) }))}
                         className="text-xs px-3 py-1.5 bg-blue-50 text-blue-700 rounded-lg font-medium hover:bg-blue-100 transition-colors border border-blue-100">
                         30% (₹{Math.round(netTotal * 0.3).toLocaleString('en-IN')})
                       </button>
                       <button type="button"
-                        onClick={() => setEditAmountPaid(String(Math.round(netTotal * 0.5)))}
+                        onClick={() => setEditFormData(prev => ({ ...prev, amountPaid: String(Math.round(netTotal * 0.5)) }))}
                         className="text-xs px-3 py-1.5 bg-blue-50 text-blue-700 rounded-lg font-medium hover:bg-blue-100 transition-colors border border-blue-100">
                         50% (₹{Math.round(netTotal * 0.5).toLocaleString('en-IN')})
                       </button>
                       <button type="button"
-                        onClick={() => setEditAmountPaid(String(netTotal))}
+                        onClick={() => setEditFormData(prev => ({ ...prev, amountPaid: String(netTotal) }))}
                         className="text-xs px-3 py-1.5 bg-green-50 text-green-700 rounded-lg font-medium hover:bg-green-100 transition-colors border border-green-100">
                         Full (₹{netTotal.toLocaleString('en-IN')})
                       </button>
                     </div>
 
-                    {/* Payment Method */}
-                    <div className="space-y-1.5">
-                      <label className="text-sm font-medium text-gray-700">Payment Method</label>
-                      <select
-                        value={editPaymentMethod}
-                        onChange={e => setEditPaymentMethod(e.target.value)}
-                        className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm"
-                      >
-                        <option value="cash">Cash</option>
-                        <option value="upi">UPI</option>
-                        <option value="razorpay">Razorpay</option>
-                        <option value="">Not specified</option>
-                      </select>
-                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div className="space-y-1.5">
+                        <label className="text-sm font-medium text-gray-700">Payment Method</label>
+                        <select
+                          value={editFormData.paymentMethod}
+                          onChange={e => setEditFormData(prev => ({ ...prev, paymentMethod: e.target.value }))}
+                          className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm bg-white"
+                        >
+                          <option value="cash">Cash</option>
+                          <option value="upi">UPI</option>
+                          <option value="razorpay">Razorpay</option>
+                          <option value="">Not specified</option>
+                        </select>
+                      </div>
 
-                    {/* Payment Status */}
-                    <div className="space-y-1.5">
-                      <label className="text-sm font-medium text-gray-700">Payment Status</label>
-                      <select
-                        value={editPaymentStatus}
-                        onChange={e => setEditPaymentStatus(e.target.value)}
-                        className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm"
-                      >
-                        <option value="payment_pending">Payment Pending</option>
-                        <option value="advance_payment_done">Advance Paid (Online)</option>
-                        <option value="cash_collected">Cash Collected</option>
-                        <option value="upi_collected">UPI Collected</option>
-                        <option value="payment_done">Fully Paid</option>
-                        <option value="payment_failed">Payment Failed</option>
-                      </select>
-                      <p className="text-xs text-gray-400">Status auto-upgrades to &quot;Fully Paid&quot; when collected amount ≥ net total.</p>
+                      <div className="space-y-1.5">
+                        <label className="text-sm font-medium text-gray-700">Payment Status</label>
+                        <select
+                          value={editFormData.paymentStatus}
+                          onChange={e => setEditFormData(prev => ({ ...prev, paymentStatus: e.target.value }))}
+                          className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm bg-white"
+                        >
+                          <option value="payment_pending">Payment Pending</option>
+                          <option value="advance_payment_done">Advance Paid (Online)</option>
+                          <option value="cash_collected">Cash Collected</option>
+                          <option value="upi_collected">UPI Collected</option>
+                          <option value="payment_done">Fully Paid</option>
+                          <option value="payment_failed">Payment Failed</option>
+                        </select>
+                      </div>
                     </div>
+                    <p className="text-xs text-gray-400">Status auto-upgrades to &quot;Fully Paid&quot; when collected amount ≥ net total.</p>
                   </div>
                 </div>
-              </div>
 
-              <div className="p-6 bg-gray-50 rounded-b-2xl flex justify-end gap-3">
-                <button onClick={() => setIsModalOpen(false)} className="px-4 py-2 text-gray-700 hover:bg-gray-200 rounded-lg font-medium transition-colors text-sm">Cancel</button>
-                <button onClick={handleSaveStatus} className="px-6 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium transition-colors text-sm">
-                  Save Changes
-                </button>
-              </div>
+                {/* Email notification toggle */}
+                <label className={`flex items-center gap-3 rounded-xl border px-4 py-3 text-sm ${
+                  hasValidEmail ? 'border-gray-200 bg-white text-gray-700' : 'border-gray-100 bg-gray-50 text-gray-400'
+                }`}>
+                  <input
+                    type="checkbox"
+                    checked={sendEditBookingEmail && hasValidEmail}
+                    disabled={!hasValidEmail}
+                    onChange={e => setSendEditBookingEmail(e.target.checked)}
+                    className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
+                  />
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    <Mail className="h-4 w-4 text-indigo-500 flex-shrink-0" />
+                    <span>
+                      <span className="font-semibold text-gray-900">Send updated booking details in email</span>
+                      <span className="block text-xs text-gray-400">
+                        {hasValidEmail
+                          ? `Sends the updated date, package, amount, and status to ${editFormData.customerEmail.trim()}.`
+                          : 'Add a valid customer email above to email the updated booking details.'}
+                      </span>
+                    </span>
+                  </span>
+                </label>
+
+                <div className="pt-2 flex justify-end gap-3 border-t border-gray-100">
+                  <button type="button" onClick={() => setIsModalOpen(false)} disabled={savingEdit} className="px-4 py-2 text-gray-700 hover:bg-gray-200 rounded-lg font-medium transition-colors text-sm disabled:opacity-50">Cancel</button>
+                  <button type="submit" disabled={savingEdit} className="px-6 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg font-medium transition-colors text-sm flex items-center gap-2">
+                    {savingEdit && <Loader2 className="w-4 h-4 animate-spin" />}
+                    {savingEdit
+                      ? 'Saving...'
+                      : sendEditBookingEmail && hasValidEmail
+                        ? 'Save & Send Email'
+                        : 'Save Changes'}
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         );
@@ -1557,10 +2011,56 @@ export default function BookingsPage() {
                   <p className="font-semibold text-gray-900">{viewingBooking.customerName}</p>
                   {viewingBooking.customerPhone && <p className="text-sm text-gray-600">{viewingBooking.customerPhone}</p>}
                   {viewingBooking.customerEmail && <p className="text-sm text-gray-600">{viewingBooking.customerEmail}</p>}
-                  {viewingBooking.state && <p className="text-sm text-gray-600">{viewingBooking.city ? `${viewingBooking.city}, ` : ''}{viewingBooking.state}</p>}
+                  {viewingBooking.customerAddress && <p className="text-sm text-gray-600">{viewingBooking.customerAddress}</p>}
+                  {((viewingBooking.customerCity || viewingBooking.city) || (viewingBooking.customerState || viewingBooking.state)) && (
+                    <p className="text-sm text-gray-600">
+                      {[viewingBooking.customerCity || viewingBooking.city, viewingBooking.customerState || viewingBooking.state].filter(Boolean).join(', ')}
+                    </p>
+                  )}
                   {viewingBooking.leadSource && <p className="text-sm text-gray-500">Source: {viewingBooking.leadSource}</p>}
+                  {viewingBooking.notes && <p className="text-sm text-gray-600 bg-gray-50 rounded-lg p-2.5 border border-gray-100 mt-1">{viewingBooking.notes}</p>}
                 </div>
               </div>
+
+              {(() => {
+                const aadhaar = getExistingAadhaar(viewingBooking);
+                if (!aadhaar) return null;
+                const isPdf = aadhaar.mimeType === 'application/pdf' || aadhaar.url.toLowerCase().endsWith('.pdf');
+                return (
+                  <div>
+                    <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">Aadhaar Card</p>
+                    <div className="flex items-center gap-3 bg-gray-50 rounded-xl border border-gray-200 p-3">
+                      {isPdf ? (
+                        <div className="w-11 h-11 rounded-lg bg-red-50 text-red-600 border border-red-100 flex items-center justify-center flex-shrink-0">
+                          <FileText className="w-5 h-5" />
+                        </div>
+                      ) : (
+                        <img
+                          src={aadhaar.url}
+                          alt={aadhaar.fileName}
+                          className="w-11 h-11 rounded-lg object-cover border border-gray-200 bg-white flex-shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-gray-900 truncate">{aadhaar.fileName}</p>
+                        <p className="text-xs text-gray-500">
+                          {isPdf ? 'PDF Document' : 'Image'}
+                          {aadhaar.size > 0 ? ` · ${formatFileSize(aadhaar.size)}` : ''}
+                        </p>
+                      </div>
+                      <a
+                        href={aadhaar.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-gray-200 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 transition-colors flex-shrink-0"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        View
+                      </a>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div>
                 <div className="flex items-center justify-between mb-2">
@@ -1647,7 +2147,7 @@ export default function BookingsPage() {
               )}
               <button onClick={() => { setIsViewModalOpen(false); handleOpenEdit(viewingBooking); }}
                 className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium text-sm transition-colors">
-                Edit Status
+                Edit Booking
               </button>
               <button onClick={() => setIsViewModalOpen(false)} className="px-4 py-2 text-gray-700 hover:bg-gray-200 rounded-lg font-medium text-sm transition-colors">Close</button>
             </div>
@@ -1740,6 +2240,11 @@ export default function BookingsPage() {
                       <input type="text" value={createFormData.customerState} onChange={e => setCreateFormData({...createFormData, customerState: e.target.value})} className="w-full px-3.5 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm" placeholder="State" />
                     </div>
                   </div>
+                  <AadhaarUploadField
+                    value={createAadhaarCard}
+                    onChange={setCreateAadhaarCard}
+                    compact
+                  />
                 </div>
               </div>
 

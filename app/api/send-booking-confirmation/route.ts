@@ -3,6 +3,15 @@ import nodemailer from 'nodemailer';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminDb } from '@/lib/firebase-admin';
 
+const PAYMENT_STATUS_TEXT: Record<string, string> = {
+  payment_pending: 'Payment Pending',
+  advance_payment_done: 'Advance Paid',
+  payment_done: 'Fully Paid',
+  payment_failed: 'Payment Failed',
+  cash_collected: 'Cash Collected',
+  upi_collected: 'UPI Collected',
+};
+
 function cleanEmail(value?: string | null) {
   const email = value?.trim();
   return email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : undefined;
@@ -56,6 +65,14 @@ function getPax(booking: any) {
   return 0;
 }
 
+function getTicketSummary(booking: any): string {
+  if (!Array.isArray(booking.ticketBreakdown)) return '';
+  const parts = booking.ticketBreakdown
+    .filter((item: any) => (Number(item?.quantity) || 0) > 0)
+    .map((item: any) => `${Number(item.quantity)} x ${item.label || item.type || 'Ticket'}`);
+  return parts.join(', ');
+}
+
 function formatAmount(value: number) {
   return `INR ${Math.max(0, Math.round(value)).toLocaleString('en-IN')}`;
 }
@@ -63,15 +80,20 @@ function formatAmount(value: number) {
 function buildRows(rows: [string, string][]) {
   return rows.map(([label, value]) => `
     <tr>
-      <td style="padding:10px 0;color:#6b7280;font-size:13px;">${escapeHtml(label)}</td>
-      <td style="padding:10px 0;color:#111827;font-size:13px;font-weight:600;text-align:right;">${escapeHtml(value)}</td>
+      <td style="padding:10px 0;color:#6b7280;font-size:13px;vertical-align:top;">${escapeHtml(label)}</td>
+      <td style="padding:10px 0;color:#111827;font-size:13px;font-weight:600;text-align:right;vertical-align:top;">${escapeHtml(value)}</td>
     </tr>
   `).join('');
 }
 
 export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
-  const { orgId, bookingId, force } = body as { orgId?: string; bookingId?: string; force?: boolean };
+  const { orgId, bookingId, force, isUpdate } = body as {
+    orgId?: string;
+    bookingId?: string;
+    force?: boolean;
+    isUpdate?: boolean;
+  };
 
   if (!orgId || !bookingId) {
     return NextResponse.json({ error: 'orgId and bookingId are required' }, { status: 400 });
@@ -90,7 +112,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Booking does not belong to this org' }, { status: 403 });
     }
 
-    if (booking.confirmationEmail?.status === 'sent' && !force) {
+    if (booking.confirmationEmail?.status === 'sent' && !force && !isUpdate) {
       return NextResponse.json({ success: true, skipped: true, reason: 'already_sent' });
     }
 
@@ -100,6 +122,7 @@ export async function POST(req: NextRequest) {
         confirmationEmail: {
           status: 'skipped',
           reason: 'missing_customer_email',
+          type: isUpdate ? 'updated' : 'confirmation',
           updatedAt: FieldValue.serverTimestamp(),
         },
       });
@@ -130,6 +153,7 @@ export async function POST(req: NextRequest) {
         confirmationEmail: {
           status: 'failed',
           reason: 'smtp_not_configured',
+          type: isUpdate ? 'updated' : 'confirmation',
           updatedAt: FieldValue.serverTimestamp(),
         },
       });
@@ -137,17 +161,55 @@ export async function POST(req: NextRequest) {
     }
 
     const pax = getPax(booking);
-    const netTotal = (Number(booking.totalPrice) || 0) - (Number(booking.discountAmount) || 0);
+    const ticketSummary = getTicketSummary(booking);
+    const totalPrice = Number(booking.totalPrice) || 0;
+    const discountAmount = Number(booking.discountAmount) || 0;
+    const netTotal = Math.max(0, totalPrice - discountAmount);
+    const amountPaid = Number(booking.amountPaid) || 0;
+    const balanceDue = Math.max(0, netTotal - amountPaid);
     const packageTitle = booking.packageTitle || 'your trip';
     const shortBookingId = bookingId.slice(0, 8).toUpperCase();
-    const rows = buildRows([
+    const formattedTravelDate = formatTravelDate(booking.travelDate);
+    const paymentStatusText = PAYMENT_STATUS_TEXT[booking.paymentStatus] || booking.paymentStatus || 'Payment Pending';
+
+    const detailRows: [string, string][] = [
       ['Booking ID', shortBookingId],
       ['Package', packageTitle],
-      ['Travel Date', formatTravelDate(booking.travelDate)],
+      ['Travel Date', formattedTravelDate],
       ['Pax', pax > 0 ? `${pax} ${pax === 1 ? 'person' : 'people'}` : 'To be confirmed'],
-      ['Amount', formatAmount(netTotal)],
-      ['Status', booking.status || 'Pending'],
-    ]);
+    ];
+
+    if (ticketSummary) {
+      detailRows.push(['Tickets', ticketSummary]);
+    }
+    if (discountAmount > 0) {
+      detailRows.push(['Discount', formatAmount(discountAmount)]);
+    }
+
+    detailRows.push(['Amount', formatAmount(netTotal)]);
+
+    if (isUpdate || amountPaid > 0) {
+      detailRows.push(['Amount Paid', formatAmount(amountPaid)]);
+      detailRows.push(['Balance Due', formatAmount(balanceDue)]);
+      detailRows.push(['Payment Status', paymentStatusText]);
+    }
+
+    detailRows.push(['Status', booking.status || 'Pending']);
+
+    if (isUpdate && booking.notes) {
+      detailRows.push(['Notes', String(booking.notes)]);
+    }
+
+    const rows = buildRows(detailRows);
+
+    const headerSubtitle = isUpdate ? 'Booking update' : 'Booking confirmation';
+    const headline = isUpdate ? 'Your booking has been updated' : 'We received your booking';
+    const bodyLead = isUpdate
+      ? `your booking details for <strong>${escapeHtml(packageTitle)}</strong> have been updated. Here are your latest booking details:`
+      : `your booking request for <strong>${escapeHtml(packageTitle)}</strong> has been created. Our team will contact you if any more details are needed.`;
+    const subject = isUpdate
+      ? `Booking updated: ${packageTitle} | ${agencyName}`
+      : `Booking received: ${packageTitle} | ${agencyName}`;
 
     const emailHtml = `
 <!DOCTYPE html>
@@ -159,13 +221,13 @@ export async function POST(req: NextRequest) {
       <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
         <tr><td style="background:#111827;border-radius:16px 16px 0 0;padding:28px 32px;">
           <div style="font-size:22px;font-weight:700;color:#fff;">${escapeHtml(agencyName)}</div>
-          <div style="font-size:13px;color:#c7d2fe;margin-top:6px;">Booking confirmation</div>
+          <div style="font-size:13px;color:#c7d2fe;margin-top:6px;">${headerSubtitle}</div>
         </td></tr>
         <tr><td style="background:#fff;padding:32px;border-left:1px solid #e5e7eb;border-right:1px solid #e5e7eb;">
-          <div style="font-size:20px;font-weight:700;color:#111827;margin-bottom:10px;">We received your booking</div>
+          <div style="font-size:20px;font-weight:700;color:#111827;margin-bottom:10px;">${headline}</div>
           <div style="font-size:14px;color:#4b5563;line-height:1.7;margin-bottom:24px;">
             Hi <strong>${escapeHtml(booking.customerName || 'there')}</strong>,<br/>
-            your booking request for <strong>${escapeHtml(packageTitle)}</strong> has been created. Our team will contact you if any more details are needed.
+            ${bodyLead}
           </div>
           <table width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb;margin-bottom:22px;">
             ${rows}
@@ -183,29 +245,31 @@ export async function POST(req: NextRequest) {
 </body>
 </html>`.trim();
 
+    const textLines = [
+      `Hi ${booking.customerName || 'there'},`,
+      '',
+      isUpdate
+        ? `Your booking details for ${packageTitle} have been updated.`
+        : `Your booking request for ${packageTitle} has been created.`,
+      ...detailRows.map(([label, val]) => `${label}: ${val}`),
+      '',
+      `${agencyName}`,
+    ];
+
     const transporter = nodemailer.createTransport({ host, port, secure, auth: { user, pass } });
     const info = await transporter.sendMail({
       from: `"${fromName}" <${user}>`,
       to: customerEmail,
       ...(replyToEmail ? { replyTo: replyToEmail } : {}),
-      subject: `Booking received: ${packageTitle} | ${agencyName}`,
+      subject,
       html: emailHtml,
-      text: [
-        `Hi ${booking.customerName || 'there'},`,
-        '',
-        `Your booking request for ${packageTitle} has been created.`,
-        `Booking ID: ${shortBookingId}`,
-        `Travel Date: ${formatTravelDate(booking.travelDate)}`,
-        `Pax: ${pax > 0 ? pax : 'To be confirmed'}`,
-        `Amount: ${formatAmount(netTotal)}`,
-        '',
-        `${agencyName}`,
-      ].join('\n'),
+      text: textLines.join('\n'),
     });
 
     await bookingRef.update({
       confirmationEmail: {
         status: 'sent',
+        type: isUpdate ? 'updated' : 'confirmation',
         sentAt: FieldValue.serverTimestamp(),
         messageId: info.messageId || null,
         to: customerEmail,
@@ -228,6 +292,7 @@ export async function POST(req: NextRequest) {
         confirmationEmail: {
           status: 'failed',
           reason: message,
+          type: isUpdate ? 'updated' : 'confirmation',
           updatedAt: FieldValue.serverTimestamp(),
         },
       });
